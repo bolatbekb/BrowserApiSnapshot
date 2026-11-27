@@ -1,0 +1,57 @@
+# Раз в неделю: выгрузка каталога Radio Browser в сжатые файлы и публикация в ветку `data`.
+# Ветка `data` — без истории (каждый раз один коммит, force push): репозиторий не растёт.
+# Клиенты читают:
+#   https://cdn.jsdelivr.net/gh/<owner>/BrowserApiSnapshot@data/index.json
+#   https://raw.githubusercontent.com/<owner>/BrowserApiSnapshot/data/index.json
+name: Snapshot
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"   # понедельник, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Выгрузка
+        run: python3 -I snapshot.py --out "${RUNNER_TEMP}/data"
+
+      - name: Публикация в ветку data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/data"
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "snapshot $(python3 -c 'import json;print(json.load(open("index.json"))["generated"])')"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" data:data
+
+      - name: Сбросить кэш jsDelivr
+        continue-on-error: true
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          for f in index.json all.json.gz countries.json.gz languages.json.gz tags.json.gz; do
+            curl -fsS -m 20 "https://purge.jsdelivr.net/gh/${REPO}@data/${f}" >/dev/null || true
+          done
